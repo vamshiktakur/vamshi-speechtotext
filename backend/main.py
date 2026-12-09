@@ -80,6 +80,16 @@ def health_check():
             headers={"Access-Control-Allow-Origin": "*"},
         )
 
+@app.on_event("startup")
+def on_startup():
+    try:
+        init_db()
+    except Exception as e:
+        print("Database startup warning:", e)
+
+@app.get("/")
+def root():
+    return {"status": "ok", "message": "Speech-to-Text API is running"}
 
 @app.post("/transcribe-audio")
 async def transcribe_audio(
