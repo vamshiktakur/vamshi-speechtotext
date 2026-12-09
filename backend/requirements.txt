@@ -7,3 +7,4 @@ SpeechRecognition
 python-multipart
 standard-aifc
 audioop-lts
+mysql-connector-python
