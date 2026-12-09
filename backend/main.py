@@ -15,7 +15,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
 def init_db():
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -33,7 +32,6 @@ def init_db():
     cursor.close()
     conn.close()
 
-
 @app.on_event("startup")
 def on_startup():
     try:
@@ -41,16 +39,14 @@ def on_startup():
     except Exception as e:
         print("Database startup warning:", e)
 
-
 @app.get("/")
 def root():
     return {"status": "ok", "message": "Speech-to-Text API is running"}
 
-
 @app.post("/transcribe-audio")
-async def transcribe_audio(file: UploadFile = File(...), language: str = "en-US"):
+async def transcribe_audio(audio: UploadFile = File(...), language: str = "en-US"):
     recognizer = sr.Recognizer()
-    audio_bytes = await file.read()
+    audio_bytes = await audio.read()
     try:
         with sr.AudioFile(io.BytesIO(audio_bytes)) as source:
             audio_data = recognizer.record(source)
@@ -61,8 +57,8 @@ async def transcribe_audio(file: UploadFile = File(...), language: str = "en-US"
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-
 @app.post("/transcription")
+@app.post("/transcriptions")
 def create_transcription(original_text: str, language: str = "en-US"):
     conn = get_db_connection()
     cursor = conn.cursor(dictionary=True)
@@ -76,7 +72,6 @@ def create_transcription(original_text: str, language: str = "en-US"):
     conn.close()
     return {"id": new_id, "original_text": original_text, "language": language}
 
-
 @app.get("/transcriptions")
 def get_transcriptions():
     conn = get_db_connection()
@@ -85,9 +80,9 @@ def get_transcriptions():
     rows = cursor.fetchall()
     cursor.close()
     conn.close()
-    return rows
+    return {"transcriptions": rows}
 
-
+@app.put("/transcriptions/{item_id}")
 @app.put("/transcription/{item_id}")
 def update_transcription(item_id: int, original_text: str, language: str = "en-US"):
     conn = get_db_connection()
@@ -101,7 +96,7 @@ def update_transcription(item_id: int, original_text: str, language: str = "en-U
     conn.close()
     return {"id": item_id, "original_text": original_text, "language": language}
 
-
+@app.delete("/transcriptions/{item_id}")
 @app.delete("/transcription/{item_id}")
 def delete_transcription(item_id: int):
     conn = get_db_connection()
