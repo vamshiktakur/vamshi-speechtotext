@@ -3,3 +3,7 @@ uvicorn
 sqlalchemy
 pymysql
 python-dotenv
+SpeechRecognition
+python-multipart
+standard-aifc
+audioop-lts
