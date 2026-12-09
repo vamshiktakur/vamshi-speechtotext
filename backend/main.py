@@ -3,7 +3,7 @@ import os
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 import speech_recognition as sr
-from database import get_db_connection
+from backend.database import get_db_connection
 
 app = FastAPI()
 
