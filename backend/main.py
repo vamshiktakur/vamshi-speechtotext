@@ -1,42 +1,55 @@
-import io
-import traceback
-from contextlib import asynccontextmanager
-from fastapi import FastAPI, File, UploadFile, HTTPException, Query
+import sqlite3
+from datetime import datetime
+from typing import List, Optional
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-import speech_recognition as sr
-from database import get_db_connection
+from pydantic import BaseModel
+
+DB_PATH = "transcriptions.db"
+
+
+def get_connection():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 def init_db():
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(
+    conn = get_connection()
+    conn.execute(
         """
         CREATE TABLE IF NOT EXISTS transcriptions (
-            id INT AUTO_INCREMENT PRIMARY KEY,
-            original_text TEXT NOT NULL,
-            language VARCHAR(20) DEFAULT 'en-US',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            text TEXT NOT NULL,
+            language TEXT DEFAULT 'en-US',
+            created_at TEXT NOT NULL
         )
         """
     )
     conn.commit()
-    cursor.close()
     conn.close()
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    try:
-        init_db()
-        print("Database initialized successfully.")
-    except Exception as e:
-        print("Database startup warning:", repr(e))
-    yield
+init_db()
 
 
-app = FastAPI(title="Speech-to-Text API", lifespan=lifespan)
+class TranscriptionCreate(BaseModel):
+    text: str
+    language: Optional[str] = "en-US"
+
+
+class TranscriptionUpdate(BaseModel):
+    text: str
+
+
+class TranscriptionResponse(BaseModel):
+    id: int
+    text: str
+    language: str
+    created_at: str
+
+
+app = FastAPI(title="VoiceScript AI - Speech to Text API")
 
 app.add_middleware(
     CORSMiddleware,
@@ -47,137 +60,58 @@ app.add_middleware(
 )
 
 
-@app.exception_handler(Exception)
-async def global_exception_handler(request, exc):
-    traceback.print_exc()
-    return JSONResponse(
-        status_code=500,
-        content={"detail": f"Server error: {str(exc)}"},
-        headers={"Access-Control-Allow-Origin": "*"},
-    )
-
-
 @app.get("/")
 def root():
-    return {"status": "ok", "message": "Speech-to-Text API is running"}
+    return {"status": "ok", "message": "VoiceScript AI Backend Running"}
 
 
-@app.get("/health")
-def health_check():
-    try:
-        init_db()
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT 1")
-        cursor.fetchone()
-        cursor.close()
-        conn.close()
-        return {"status": "ok", "database": "connected"}
-    except Exception as e:
-        return JSONResponse(
-            status_code=500,
-            content={"status": "error", "database": str(e)},
-            headers={"Access-Control-Allow-Origin": "*"},
-        )
-
-@app.on_event("startup")
-def on_startup():
-    try:
-        init_db()
-    except Exception as e:
-        print("Database startup warning:", e)
-
-@app.get("/")
-def root():
-    return {"status": "ok", "message": "Speech-to-Text API is running"}
-
-@app.post("/transcribe-audio")
-async def transcribe_audio(
-    audio: UploadFile = File(...),
-    language: str = Query("en-US"),
-):
-    recognizer = sr.Recognizer()
-    audio_bytes = await audio.read()
-    try:
-        with sr.AudioFile(io.BytesIO(audio_bytes)) as source:
-            audio_data = recognizer.record(source)
-        text = recognizer.recognize_google(audio_data, language=language)
-        return {"text": text}
-    except sr.UnknownValueError:
-        return {"text": ""}
-    except sr.RequestError as e:
-        raise HTTPException(status_code=502, detail=f"Speech service unavailable: {str(e)}")
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Audio processing error: {str(e)}")
-
-
-@app.post("/transcription")
-@app.post("/transcriptions")
-def create_transcription(
-    original_text: str = Query(...),
-    language: str = Query("en-US"),
-):
-    init_db()
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute(
-        "INSERT INTO transcriptions (original_text, language) VALUES (%s, %s)",
-        (original_text, language),
-    )
-    conn.commit()
-    new_id = cursor.lastrowid
-    cursor.close()
-    conn.close()
-    return {"id": new_id, "original_text": original_text, "language": language}
-
-
-@app.get("/transcriptions")
+@app.get("/transcriptions", response_model=List[TranscriptionResponse])
 def get_transcriptions():
-    init_db()
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute(
-        "SELECT id, original_text, language, DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS created_at "
-        "FROM transcriptions ORDER BY id DESC"
-    )
-    rows = cursor.fetchall()
-    cursor.close()
+    conn = get_connection()
+    rows = conn.execute("SELECT * FROM transcriptions ORDER BY id DESC").fetchall()
     conn.close()
-    return {"transcriptions": rows}
+    return [dict(row) for row in rows]
 
 
-@app.put("/transcriptions/{item_id}")
-@app.put("/transcription/{item_id}")
-def update_transcription(
-    item_id: int,
-    original_text: str = Query(...),
-    language: str = Query("en-US"),
-):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        "UPDATE transcriptions SET original_text = %s, language = %s WHERE id = %s",
-        (original_text, language, item_id),
+@app.post("/transcriptions", response_model=TranscriptionResponse)
+def create_transcription(item: TranscriptionCreate):
+    if not item.text.strip():
+        raise HTTPException(status_code=400, detail="Transcription text cannot be empty")
+    created_at = datetime.utcnow().isoformat()
+    conn = get_connection()
+    cursor = conn.execute(
+        "INSERT INTO transcriptions (text, language, created_at) VALUES (?, ?, ?)",
+        (item.text.strip(), item.language or "en-US", created_at),
     )
+    new_id = cursor.lastrowid
     conn.commit()
-    updated = cursor.rowcount
-    cursor.close()
+    row = conn.execute("SELECT * FROM transcriptions WHERE id = ?", (new_id,)).fetchone()
     conn.close()
-    if updated == 0:
+    return dict(row)
+
+
+@app.put("/transcriptions/{item_id}", response_model=TranscriptionResponse)
+def update_transcription(item_id: int, item: TranscriptionUpdate):
+    conn = get_connection()
+    existing = conn.execute("SELECT * FROM transcriptions WHERE id = ?", (item_id,)).fetchone()
+    if not existing:
+        conn.close()
         raise HTTPException(status_code=404, detail="Transcription not found")
-    return {"id": item_id, "original_text": original_text, "language": language}
+    conn.execute("UPDATE transcriptions SET text = ? WHERE id = ?", (item.text.strip(), item_id))
+    conn.commit()
+    row = conn.execute("SELECT * FROM transcriptions WHERE id = ?", (item_id,)).fetchone()
+    conn.close()
+    return dict(row)
 
 
 @app.delete("/transcriptions/{item_id}")
-@app.delete("/transcription/{item_id}")
 def delete_transcription(item_id: int):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM transcriptions WHERE id = %s", (item_id,))
-    conn.commit()
-    deleted = cursor.rowcount
-    cursor.close()
-    conn.close()
-    if deleted == 0:
+    conn = get_connection()
+    existing = conn.execute("SELECT * FROM transcriptions WHERE id = ?", (item_id,)).fetchone()
+    if not existing:
+        conn.close()
         raise HTTPException(status_code=404, detail="Transcription not found")
-    return {"deleted": item_id}
+    conn.execute("DELETE FROM transcriptions WHERE id = ?", (item_id,))
+    conn.commit()
+    conn.close()
+    return {"message": "Deleted successfully"}
